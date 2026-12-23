@@ -1,0 +1,76 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDisplayName</key>
+	<string>Perch</string>
+	<key>CFBundleDocumentTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>Any file</string>
+			<key>CFBundleTypeRole</key>
+			<string>Viewer</string>
+			<key>LSHandlerRank</key>
+			<string>None</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>public.item</string>
+			</array>
+		</dict>
+	</array>
+	<key>CFBundleExecutable</key>
+	<string>Perch</string>
+	<key>CFBundleIconFile</key>
+	<string>AppIcon</string>
+	<key>CFBundleIdentifier</key>
+	<string>local.perch.app</string>
+	<key>CFBundleName</key>
+	<string>Perch</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>5.2</string>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>local.perch.app</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>perch</string>
+			</array>
+		</dict>
+	</array>
+	<key>CFBundleVersion</key>
+	<string>8</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>14.0</string>
+	<key>LSUIElement</key>
+	<true/>
+	<key>NSAppleEventsUsageDescription</key>
+	<string>Perch hands the message you typed to Messages when you press Send.</string>
+	<key>NSAudioCaptureUsageDescription</key>
+	<string>Perch plays an app’s sound again at the volume you choose. Nothing is recorded or saved.</string>
+	<key>NSCalendarsFullAccessUsageDescription</key>
+	<string>Perch shows your next event in the notch.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>Perch shows your camera as a mirror, and looks for your face at the lock screen if you set up Face Unlock. Nothing is recorded.</string>
+	<key>NSDesktopFolderUsageDescription</key>
+	<string>Perch opens files you keep in the notch, and watches this folder if you ask it to.</string>
+	<key>NSDocumentsFolderUsageDescription</key>
+	<string>Perch opens files you keep in the notch and the note you choose.</string>
+	<key>NSDownloadsFolderUsageDescription</key>
+	<string>Perch tells you when a download finishes.</string>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Perch finds devices running LocalSend and exchanges files with them, only while that page is open or receiving is on.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Perch listens only while you dictate or while the prompter follows your voice.</string>
+	<key>NSRemindersFullAccessUsageDescription</key>
+	<string>Perch shows your reminders in the notch and adds or completes them when you ask.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Perch turns your speech into text on this Mac.</string>
+</dict>
+</plist>
