@@ -24,6 +24,29 @@ struct NotchShape: Shape {
     }
 }
 
+/// Displays without a notch get a pill. Plain black disappears on a dark menu bar, so it has a lit edge, and a streak of light while nothing is going on.
+struct PillLight: View {
+    let resting: Bool
+    var body: some View {
+        ZStack {
+            Capsule(style: .continuous).fill(
+                LinearGradient(colors: [Color(white: 0.09), Color(white: 0.2)], startPoint: .top, endPoint: .bottom))
+            Capsule(style: .continuous).strokeBorder(
+                LinearGradient(colors: [Color(white: 0.42), Color(white: 0.62)], startPoint: .top, endPoint: .bottom), lineWidth: 1)
+            if resting {
+                let light = LinearGradient(
+                    colors: [
+                        .clear, Color(red: 0.36, green: 0.62, blue: 1), .white, Color(red: 1, green: 0.8, blue: 0.68),
+                        Color(red: 0.48, green: 0.44, blue: 1), .clear,
+                    ], startPoint: .leading, endPoint: .trailing)
+                Capsule().fill(light).frame(height: 7).blur(radius: 4).opacity(0.75).padding(.horizontal, 14)
+                Capsule().fill(light).frame(height: 2).padding(.horizontal, 14)
+            }
+        }
+        .accessibilityHidden(true)
+    }
+}
+
 struct IslandView: View {
     @ObservedObject var island: Island
     @ObservedObject var media: Media
@@ -52,6 +75,7 @@ struct IslandView: View {
             } else {
                 shape.fill(.black)
             }
+            if !island.hasNotch, island.mode == .closed { PillLight(resting: size.width <= island.notch.width) }
             Group {
                 switch island.mode {
                 case .closed: Wings(island: island, media: media, timer: timer)

@@ -14,6 +14,8 @@ struct Toast: Equatable {
     /// Text that has to be shown in full, and who put it there.
     var long: String?
     var owner: ObjectIdentifier?
+    /// Things from the daily routine.
+    var due: [Due] = []
 }
 
 /// The notch on one display.
@@ -54,6 +56,10 @@ final class Island: ObservableObject {
         case .peek: return NSSize(width: max(notch.width + 160, 340) + ear * 2, height: notch.height + 58)
         case .toast where toast?.long != nil:
             return NSSize(width: max(notch.width + 150, 470) + ear * 2, height: notch.height + LongToast.height(toast!.long!))
+        case .toast where !(toast?.due.isEmpty ?? true):
+            return NSSize(width: max(notch.width + 150, 430) + ear * 2, height: notch.height + RemindCard.height(toast!.due))
+        case .toast where !(toast?.choices.isEmpty ?? true):
+            return NSSize(width: max(notch.width + 230, 430) + ear * 2, height: notch.height + 56)
         case .toast: return NSSize(width: max(notch.width + 150, 330) + ear * 2, height: notch.height + (toast?.level != nil ? 34 : 56))
         case .snap: return NSSize(width: Self.zoneWidth * CGFloat(Snap.zones.count) + 24 + ear * 2, height: notch.height + 78)
         case .open: return NSSize(width: Prefs.panelWidth + ear * 2, height: max(notch.height, 32) + Prefs.panelHeight)
@@ -237,6 +243,7 @@ final class IslandController {
         shrink = w
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.6, execute: w)
         outside = nil
+        if m == .closed { settleDown() }
         if m == .closed {
             poll?.invalidate()
             poll = nil
@@ -247,6 +254,26 @@ final class IslandController {
         }
     }
     private func settle() { set(island.mode) }
+
+    /// A reminder is seen in every app, also where Perch otherwise hides and over full-screen ones.
+    private(set) var lifted = false
+    func lift() {
+        guard !lifted else { return }
+        lifted = true
+        panel.collectionBehavior.insert(.fullScreenAuxiliary)
+        panel.ignoresMouseEvents = false
+        panel.alphaValue = 1
+        panel.orderFrontRegardless()
+    }
+    private func settleDown() {
+        guard lifted else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+            guard let self, self.lifted, self.island.mode == .closed else { return }
+            self.lifted = false
+            if !Prefs.overFullScreen { self.panel.collectionBehavior.remove(.fullScreenAuxiliary) }
+            Away.shared.apply()
+        }
+    }
 
     func entered() {
         guard island.mode == .closed, resting == nil else { return }
@@ -271,6 +298,10 @@ final class IslandController {
             outside = nil
             return
         }  // typing
+        if panel.isKeyWindow, island.tab == .medicine, Medicines.shared.draft != nil {
+            outside = nil
+            return
+        }  // choosing times in a form
         // The very top row of the screen counts as inside.
         if frame(for: island.mode).insetBy(dx: -6, dy: -8).contains(Self.pointer()) {
             outside = nil
@@ -343,7 +374,9 @@ final class IslandController {
     func show(_ t: Toast, for seconds: TimeInterval = 2.2) {
         guard island.mode == .closed || island.mode == .toast || island.mode == .peek else { return }
         toastEnd?.cancel()
-        if island.mode == .toast, island.toast?.level == nil, t.level == nil, island.toast?.long == nil, t.long == nil {
+        if island.mode == .toast, island.toast?.level == nil, t.level == nil, island.toast?.long == nil, t.long == nil,
+            t.due.isEmpty, island.toast?.due.isEmpty ?? true
+        {
             island.toast = t
         } else {
             withAnimation(Look.move) { island.toast = t }

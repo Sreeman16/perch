@@ -7,13 +7,14 @@ struct Home: View {
     @ObservedObject private var agenda = Hub.shared.agenda
     @ObservedObject private var weather = Hub.shared.weather
     @ObservedObject private var load = Hub.shared.load
+    @ObservedObject private var routine = Routine.shared
     @ObservedObject private var battery = Hub.shared.battery
 
     var body: some View {
         HStack(spacing: 8) {
             Card { titled("Weather", "cloud.sun.fill") { sky } }
             VStack(spacing: 8) {
-                Card { titled("Now", "calendar", open: .calendar) { event } }
+                Card { titled("Now", "calendar", open: routine.steps.value.isEmpty ? .calendar : .routine) { event } }
                 Card { titled("Timer", "timer", open: .timer) { countdown } }.frame(height: 118)
             }
             Card { titled("System", "gauge.with.dots.needle.50percent", open: .devices) { system } }
@@ -43,7 +44,27 @@ struct Home: View {
     }
 
     @ViewBuilder private var event: some View {
-        if !agenda.allowed {
+        if !routine.steps.value.isEmpty {
+            VStack(alignment: .leading, spacing: 10) {
+                TimelineView(.everyMinute) { _ in
+                    if let n = routine.next {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(n.title).font(.system(size: 13, weight: .semibold)).lineLimit(1)
+                            Text(n.time).font(.system(size: 12)).monospacedDigit().foregroundStyle(
+                                n.start > Clock.minute(routine.now()) ? Look.dim : .green)
+                        }
+                    } else {
+                        note("Nothing left in your routine today")
+                    }
+                }
+                ForEach(agenda.next.prefix(1)) { e in
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(e.title).font(.system(size: 13, weight: .semibold)).lineLimit(1)
+                        Text(when(e, Date())).font(.system(size: 12)).monospacedDigit().foregroundStyle(Look.dim)
+                    }
+                }
+            }
+        } else if !agenda.allowed {
             VStack(alignment: .leading, spacing: 10) {
                 note("See your next event here")
                 Pill("Allow Calendar") { agenda.ask() }

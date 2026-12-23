@@ -82,6 +82,7 @@ struct SettingsPage: View {
     @AppStorage("focusMinutes") private var focus = 25.0
     @AppStorage("breakMinutes") private var rest = 5.0
     @AppStorage("standMinutes") private var stand = 60.0
+    @AppStorage("medicineEarly") private var early = 7.0
     @AppStorage("fullLevel") private var full = 100.0
     @AppStorage("autoUpdate") private var autoUpdate = true
     @State private var atLogin = SMAppService.mainApp.status == .enabled
@@ -122,7 +123,7 @@ struct SettingsPage: View {
                     NotchHider.shared.update()
                 }
             }
-            Section("Out of the way in") {
+            Section {
                 ForEach(away.apps.value, id: \.self) { b in
                     LabeledContent(Blocker.name(b)) {
                         Button("Remove") {
@@ -133,6 +134,11 @@ struct SettingsPage: View {
                     }
                 }
                 Button("Add Apps…") { away.add() }
+            } header: {
+                Text("Hide Perch in these apps")
+            } footer: {
+                Text("Perch disappears from every display while one of them is in front.").font(.system(size: 12)).foregroundStyle(
+                    .secondary)
             }
             Section {
                 Switch(
@@ -337,6 +343,23 @@ struct SettingsPage: View {
                 LabeledContent("Stand up every") { Stepper("\(Int(stand)) min", value: $stand, in: 15...180, step: 15) }.onChange(of: stand)
                 { Hub.shared.watchers.update() }
                 Switch("Drink water every 90 minutes", "drinkWater", false) { Hub.shared.watchers.update() }
+            }
+            Section("Daily routine") {
+                Switch("Play a sound with each reminder", "routineSound", true)
+                Switch("Show reminders where \(appName) is hidden", "routineOver", true, "Also over full-screen apps.")
+                Switch("Remind me of Todoist tasks with a time", "todoistRemind", true) { Routine.shared.update() }
+                Button("Try a Reminder") { Routine.shared.sample() }
+            }
+            Section("Medicine") {
+                Switch("Show names in reminders", "medicineNames", true, "Off, they only say it’s time for your medicine.")
+                LabeledContent("Say when one runs out") { Stepper("\(Int(early)) days before", value: $early, in: 1...30) }
+            }
+            Section("Quick add") {
+                Switch(
+                    "Add a task with ⌃⌥N", "quickAdd", true, "Type “Call the bank tomorrow 4pm” in any app. English dates are understood."
+                ) {
+                    HotKeys.update()
+                }
             }
             Section("Hidden while you focus") {
                 ForEach(blocker.apps.value, id: \.self) { b in

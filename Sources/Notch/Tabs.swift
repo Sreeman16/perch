@@ -2,7 +2,8 @@ import SwiftUI
 
 enum Tab: String, CaseIterable {
     case home, music, timer, files, clipboard, quick, tools
-    case calendar, reminders, todo, notes, calculator, emoji, translate, ask, web, launcher, shortcuts, terminal, snippets, windows, stocks,
+    case calendar, reminders, todo, routine, medicine, notes, calculator, emoji, translate, ask, web, launcher, shortcuts, terminal,
+        snippets, windows, stocks,
         usage, activity, devices, mirror, prompter, alerts, mixer, uninstall, power, nearby, widgets, message, licenses, issues, ports,
         updates, house, world, sales, displays, listening
     static let usual: [Tab] = [.music, .timer, .files, .clipboard, .quick]
@@ -30,7 +31,7 @@ enum Tab: String, CaseIterable {
             "mirror": "web.camera.fill", "prompter": "text.alignleft", "alerts": "bell.fill", "mixer": "slider.horizontal.3",
             "uninstall": "trash", "power": "fanblades.fill", "nearby": "dot.radiowaves.left.and.right", "widgets": "square.on.square",
             "message": "paperplane.fill", "licenses": "key.fill", "issues": "smallcircle.filled.circle", "ports": "network",
-            "updates": "arrow.down.app",
+            "updates": "arrow.down.app", "routine": "list.bullet.rectangle", "medicine": "pills.fill",
         ][rawValue]!
     }
     var label: String {

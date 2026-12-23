@@ -2,9 +2,11 @@
 import Cocoa
 import SwiftUI
 import AVFoundation
+import EventKit
 import CoreAudio
 import PDFKit
 import Combine
+import Network
 import UniformTypeIdentifiers
 
 let out = URL(fileURLWithPath: CommandLine.arguments[1])
@@ -38,6 +40,116 @@ func check(_ ok: Bool, _ what: String) {
         NSColor(srgbRed: 1, green: 0.85, blue: 0.6, alpha: 1).setFill()
         NSBezierPath(ovalIn: NSRect(x: 190, y: 250, width: 220, height: 220)).fill()
         return true
+    }
+}
+
+/// Answers like Todoist, on this Mac only.
+final class PretendTodoist: @unchecked Sendable {
+    private let l = try! NWListener(using: .tcp, on: .any), q = DispatchQueue(label: "todoist"), lock = NSLock()
+    private var tasks: [[String: Any]] = [], n = 0
+    private(set) var log: [String] = [], projects: [String] = []
+    var fail = Set<String>()
+    let today: String, tomorrow: String, minute: Int
+    init(today: String, tomorrow: String, minute: Int) {
+        self.today = today
+        self.tomorrow = tomorrow
+        self.minute = minute
+        l.newConnectionHandler = { [self] c in
+            c.start(queue: q)
+            read(c, Data())
+        }
+        l.start(queue: q)
+    }
+    var port: UInt16 { l.port?.rawValue ?? 0 }
+    func locked<T>(_ f: (inout [[String: Any]]) -> T) -> T {
+        lock.lock()
+        defer { lock.unlock() }
+        return f(&tasks)
+    }
+    func add(_ s: String, _ date: String, repeats: Bool) -> String {
+        locked { t in
+            n += 1
+            t.append(["id": "t\(n)", "content": s, "priority": 1, "due": ["date": date, "is_recurring": repeats] as [String: Any]])
+            return "t\(n)"
+        }
+    }
+    func due(_ id: String) -> String {
+        locked { t in (t.first { $0["id"] as? String == id }?["due"] as? [String: Any])?["date"] as? String ?? "" }
+    }
+    private func read(_ c: NWConnection, _ d: Data) {
+        c.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [self] x, _, end, _ in
+            let d = d + (x ?? Data())
+            if let r = d.range(of: Data("\r\n\r\n".utf8)) {
+                let head = String(decoding: d[..<r.lowerBound], as: UTF8.self)
+                let size =
+                    head.lowercased().components(separatedBy: "\r\n").first { $0.hasPrefix("content-length:") }.flatMap {
+                        Int($0.dropFirst(15).trimmingCharacters(in: .whitespaces))
+                    } ?? 0
+                if d.count - r.upperBound >= size {
+                    let a = answer(head, d[r.upperBound...])
+                    let b = a.1.map { try! JSONSerialization.data(withJSONObject: $0) } ?? Data()
+                    let h = "HTTP/1.1 \(a.0) X\r\nContent-Type: application/json\r\nContent-Length: \(b.count)\r\nConnection: close\r\n\r\n"
+                    return c.send(content: Data(h.utf8) + b, completion: .contentProcessed { _ in c.cancel() })
+                }
+            }
+            if end { c.cancel() } else { read(c, d) }
+        }
+    }
+    private func answer(_ head: String, _ body: Data) -> (Int, Any?) {
+        let w = head.prefix { $0 != "\r\n" }.split(separator: " ").map(String.init)
+        guard head.contains("Bearer pretend") else { return (401, nil) }
+        let u = URLComponents(string: w[1])!
+        let path = u.path.split(separator: "/").map(String.init)
+        let j = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any] ?? [:]
+        func due(_ s: String) -> [String: Any] {
+            if s.contains("starting") { return ["date": tomorrow, "is_recurring": true, "string": s] }
+            if let r = s.range(of: "[0-9]{4}-[0-9]{2}-[0-9]{2}", options: .regularExpression) {
+                let t = s.range(of: "[0-9]{2}:[0-9]{2}", options: .regularExpression).map { "T\(s[$0]):00" } ?? ""
+                return ["date": String(s[r]) + t, "is_recurring": s.hasPrefix("every"), "string": s]
+            }
+            let t = s.suffix(5)
+            let m = Int(t.prefix(2))! * 60 + Int(t.suffix(2))!
+            return ["date": (m >= minute ? today : tomorrow) + "T\(t):00", "is_recurring": true, "string": s]
+        }
+        return locked { t in
+            log.append(w[0] + " " + u.path)
+            if path[0] == "projects" {
+                if w[0] == "POST" { projects.append(j["name"] as! String) }
+                let all = projects.enumerated().map { ["id": "p\($0.offset)", "name": $0.element] }
+                return (200, w[0] == "POST" ? all.last! as Any : ["results": all] as Any)
+            }
+            if path.count == 1, w[0] == "GET" {  // two pages
+                let second = u.queryItems?.contains { $0.name == "cursor" } ?? false
+                return (
+                    200, ["results": second ? Array(t.dropFirst()) : Array(t.prefix(1)), "next_cursor": second ? NSNull() : "more" as Any]
+                )
+            }
+            if path.count == 1 {
+                if fail.contains(j["content"] as! String) { return (500, nil) }
+                n += 1
+                t.append([
+                    "id": "t\(n)", "content": j["content"]!, "priority": 1, "project_id": j["project_id"] ?? "",
+                    "due": (j["due_string"] as? String).map(due) ?? NSNull(),
+                ])
+                return (200, t.last!)
+            }
+            guard let i = t.firstIndex(where: { $0["id"] as? String == path[1] }) else { return (404, nil) }
+            if w[0] == "DELETE" {
+                t.remove(at: i)
+                return (204, nil)
+            }
+            if path.count == 3 {
+                var d = t[i]["due"] as! [String: Any]
+                d["date"] = tomorrow + String((d["date"] as! String).dropFirst(10))
+                t[i]["due"] = d
+                return (204, nil)
+            }
+            if w[0] == "POST" {
+                t[i]["content"] = j["content"]!
+                t[i]["due"] = due(j["due_string"] as! String)
+            }
+            return (200, t[i])
+        }
     }
 }
 
@@ -351,6 +463,17 @@ func check(_ ok: Bool, _ what: String) {
         Prefs.d.set("London", forKey: "city")
         h.weather.refresh()
         _ = wait { h.weather.now != nil }
+
+        print("pill")
+        let drawing = ImageRenderer(content: PillLight(resting: true).frame(width: 132, height: 26))
+        drawing.scale = 2
+        if let c = drawing.cgImage {
+            let r = NSBitmapImageRep(cgImage: c)
+            func light(_ x: Int, _ y: Int) -> CGFloat { r.colorAt(x: x, y: y)?.usingColorSpace(.sRGB)?.brightnessComponent ?? 0 }
+            check(light(132, 26) > 0.8 && light(132, 0) > 0.3 && light(132, 51) > 0.3, "can be seen on a dark menu bar")
+        } else {
+            check(false, "the pill can be drawn")
+        }
 
         print("notch")
         Prefs.d.set(true, forKey: "allDisplays")
@@ -1298,6 +1421,10 @@ func check(_ ok: Bool, _ what: String) {
         var none = 0
         for i in 0..<200 { if calm.add(CGPoint(x: Double(i) * 6, y: 5), at: Double(i) / 60) { none += 1 } }
         check(hits > 0 && none == 0, "a shake is a shake, a straight drag isn’t")
+        check(
+            Shelf.leaves(to: true, shake: nil) && Shelf.leaves(to: true, shake: true) && !Shelf.leaves(to: true, shake: false)
+                && !Shelf.leaves(to: false, shake: nil) && !Shelf.leaves(to: false, shake: true),
+            "leaves the shake to Holdall only while Holdall is open and uses it")
         tray.add([photo, pdf, small])
         Shelf.shared.show(at: NSPoint(x: 600, y: 500))
         check(wait { Shelf.shared.visible }, "opens beside the pointer")
@@ -1455,6 +1582,732 @@ func check(_ ok: Bool, _ what: String) {
             sh1.contains("perch://show?title=Failed%3A%20make&detail=After%2015%20seconds") && sh1.split(separator: "\n").count == 2,
             "long Terminal commands: \(sh1)")
 
+    }
+    if group == "routine" {
+        print("reading a list")
+        let list = """
+            Time\tWhat
+            7:30 am\tOpen the shop. Lights on.
+            | 7:45 am | Tablet for the cat, in its food. (keep reminding) |
+            9:15 – 10:00 am  Water the plants, post.
+            10:00 am - Stocktake (weekdays)
+            10:30 am – 1:00 pm\tInventory. Rest your eyes 5 minutes every hour.
+            11:30 am
+            Cup of tea.
+            1:30 pm  20–30 minute walk.
+            2:00 – 5:00 pm  Deliveries.
+            19:30 Dinner (quiet)
+            11:30\u{202f}PM  Sleep
+            """
+        let read = RoutineText.read(list)
+        let s = read.steps
+        check(
+            read.bad.isEmpty && s.map(\.start) == [450, 465, 555, 600, 630, 690, 810, 840, 1170, 1410]
+                && s.map(\.end) == [nil, nil, 600, nil, 780, nil, nil, 1020, nil, nil],
+            "reads times and ranges \(s.map(\.start)) \(read.bad)")
+        check(
+            s[1].text == "Tablet for the cat, in its food." && s[1].insist && s[3].days == .weekdays && s[8].quiet
+                && s[5].text == "Cup of tea."
+                && s[6].text == "20–30 minute walk.", "reads the text and what stands in brackets")
+        check(
+            s[4].nudge.map { $0.every == 60 && $0.text == "Rest your eyes 5 minutes" } == true && s[4].title == "Inventory"
+                && s[0].nudge == nil && s[0].title == "Open the shop. Lights on", "something to repeat inside a block")
+        let back = RoutineText.read(RoutineText.write(s))
+        check(
+            RoutineText.write(back.steps) == RoutineText.write(s) && back.steps.map(\.start) == s.map(\.start), "writes the same list back")
+        check(
+            RoutineText.read("7:30 am  A\n2 eggs\n25:00 B\n13:00 pm C\n3 pm – 1 pm  D\n9 am").bad.count == 5
+                && RoutineText.read("10:30 – 1:00 pm Work").steps.first?.start == 630
+                && RoutineText.read("9am Go").steps.first?.start == 540
+                && RoutineText.read("12:00 am X\n12:15 pm Y").steps.map(\.start) == [0, 735], "says which lines it can’t read")
+        check(
+            s[3].on(2) && !s[3].on(1) && !s[3].on(7) && s[0].on(7) && Step(start: 0, text: "x", days: .weekends).on(7)
+                && !Step(start: 0, text: "x", days: .weekends).on(4), "weekdays and weekends")
+        check(
+            [
+                "Tablet for the cat, in its food", "Lunch, then a vitamin", "Work on the report", "20–30 minute walk", "Gym class",
+                "Something",
+            ]
+            .map(
+                Due.symbol) == ["pills.fill", "fork.knife", "laptopcomputer", "figure.walk", "dumbbell.fill", "checkmark"],
+            "a fitting picture")
+        var other = RoutineText.read("7:40 am  Open the shop. Lights on.\n7:45 am  Tablet for the cat\n8 am  New").steps
+        other = RoutineText.merge(other, into: s)
+        check(
+            other[0].id == s[0].id && other[1].id == s[1].id && !s.contains { $0.id == other[2].id }, "an edited line stays the same thing")
+
+        print("through the day")
+        let r = Routine()
+        var at = Calendar.current.date(from: DateComponents(year: 2026, month: 12, day: 23, hour: 7, minute: 0))!  // a Wednesday
+        var here = true
+        var idle = 0.0
+        r.now = { at }
+        r.here = { here }
+        r.idle = { idle }
+        Prefs.d.set(false, forKey: "routineSound")
+        func go(_ h: Int, _ m: Int) {
+            at = Calendar.current.date(bySettingHour: h, minute: m, second: 0, of: at)!
+            r.tick()
+        }
+        func ids() -> [String] { r.card.map(\.text) }
+        r.save(s)
+        go(7, 0)
+        check(r.card.isEmpty && r.next?.title == "Open the shop. Lights on", "nothing before its time")
+        go(7, 30)
+        check(ids() == ["Open the shop. Lights on"], "says it on time")
+        r.answer(r.card, "done")
+        go(7, 31)
+        check(r.card.isEmpty && r.done == 1, "answered once, not said again")
+        go(7, 45)
+        r.later(r.card)
+        go(7, 50)
+        let quiet = r.card.isEmpty
+        go(7, 56)
+        check(quiet && ids() == ["Tablet for the cat, in its food"], "comes back after ten minutes")
+        r.putAway()
+        go(8, 7)
+        check(ids().count == 1, "something important comes back when it’s ignored")
+        r.answer(r.card, "done")
+        here = false
+        go(9, 20)
+        go(10, 5)
+        check(r.card.isEmpty, "waits while the screen is locked")
+        here = true
+        go(10, 6)
+        check(ids() == ["Water the plants, post", "Stocktake"], "then says all of it together")
+        for i in 1...30 {
+            at = at.addingTimeInterval(1)
+            idle = 100
+            r.tick()
+            if i == 30 { check(r.card.count == 2, "stays while nobody touches the Mac") }
+        }
+        idle = 0
+        for _ in 1...62 {
+            at = at.addingTimeInterval(1)
+            r.tick()
+        }
+        check(r.card.isEmpty, "goes away by itself after a minute")
+        go(10, 30)
+        r.answer(r.card, "done")
+        go(11, 30)
+        check(Set(ids()) == ["Rest your eyes 5 minutes", "Cup of tea"], "two things at the same time \(ids())")
+        r.answer(r.card, "done")
+        go(12, 50)
+        check(r.card.isEmpty, "an old nudge isn’t repeated")
+        go(19, 31)
+        check(!ids().contains("Dinner"), "no reminder for the quiet one")
+        r.putAway()
+        check(
+            r.done == 4 && r.list.count == 10 && abs((r.week.last?.part ?? 0) - 0.4) < 0.01,
+            "counts the day \(r.done) \(r.week.last?.part ?? -1)")
+        at = at.addingTimeInterval(86400 * 3)
+        go(8, 0)
+        check(r.done == 0 && r.list.count == 9 && ids().count == 2, "a new day starts empty, without the weekday things")
+        r.putAway()
+        var gone = r.steps.value
+        gone.removeAll { $0.text == "Dinner" }
+        gone.append(Step(start: 420, text: "Added late"))
+        r.save(gone)
+        go(8, 1)
+        check(!ids().contains("Added late"), "adding something for earlier doesn’t set it off")
+
+        print("todoist")
+        let td = Todoist.shared
+        check(
+            Todoist.moment("2026-12-22T10:05:00.000000").at == 605 && Todoist.moment("2026-12-22").at == nil
+                && Todoist.moment("2026-12-22T10:05:00Z").at != nil, "times of tasks")
+        at = Calendar.current.date(from: DateComponents(year: 2026, month: 12, day: 23, hour: 9, minute: 0))!
+        let server = PretendTodoist(today: "2026-12-23", tomorrow: "2026-12-24", minute: 540)
+        _ = wait(4) { server.port != 0 }
+        Todoist.root = "http://127.0.0.1:\(server.port)"
+        let mine = server.add("stocktake", "2026-12-23T10:00:00", repeats: true)
+        let once = server.add("Call the bank", "2026-12-23T08:55:00", repeats: false)
+        r.days.value = [:]
+        r.save(Array(s.prefix(5)))
+        td.connect("pretend")
+        _ = wait(5) { td.items.count == 2 }
+        check(td.items.count == 2 && td.items.contains { $0.id == mine && $0.repeats && $0.at == 600 }, "reads every page")
+        func finish(_ f: @escaping () async -> Void) {
+            var d = false
+            Task { @MainActor in
+                await f()
+                d = true
+            }
+            _ = wait(10) { d }
+        }
+        server.fail = [s[4].text]
+        finish { await r.addToTodoist() }
+        check(r.unsent == 1 && r.note != nil, "says so when Todoist refuses one")
+        server.fail = []
+        finish { await r.addToTodoist() }
+        let sent = server.locked { $0 }
+        check(
+            r.unsent == 0 && r.note == nil && sent.count == 6 && server.projects == ["Daily Routine"] && r.steps.value[3].todoist == mine
+                && sent.filter { $0["project_id"] as? String == "p0" }.count == 4, "adds each thing once, and joins the one that was there")
+        check(
+            Todoist.fields(s[3])["due_string"] as? String == "every weekday at 10:00"
+                && Todoist.fields(s[0])["due_string"] as? String == "every day at 07:30", "every day at the right time")
+        td.refresh()
+        _ = wait(5) { td.items.count == 6 }
+        r.hear(td.items)
+        check(r.done == 0, "a first day that is tomorrow doesn’t count as done")
+        let first = r.steps.value[0].todoist!
+        let plan = r.steps.value[2].todoist!
+        r.mark(r.steps.value[0], "done")
+        r.mark(r.steps.value[2], "done")
+        r.push()
+        _ = wait(5) { server.due(plan).hasPrefix("2026-12-24") }
+        spin(0.4)
+        r.mark(r.steps.value[2], nil)
+        r.mark(r.steps.value[2], "done")
+        r.push()
+        spin(0.6)
+        check(
+            server.due(plan).hasPrefix("2026-12-24") && server.log.filter { $0 == "POST /tasks/\(plan)/close" }.count == 1
+                && !server.log.contains("POST /tasks/\(first)/close"), "ticks it there once, and never skips a day")
+        server.locked { t in
+            let i = t.firstIndex { $0["id"] as? String == mine }!
+            t[i]["due"] = ["date": "2026-12-24T10:00:00", "is_recurring": true]
+        }
+        td.refresh()
+        _ = wait(5) { td.items.first { $0.id == mine }?.due == "2026-12-24" }
+        r.hear(td.items)
+        check(r.state(r.steps.value[3]) == "done", "finished on the phone, ticked here")
+        r.set(r.steps.value[4]) { $0.start = 660 }
+        _ = wait(5) { server.due(r.steps.value[4].todoist!).hasSuffix("11:00:00") }
+        check(server.due(r.steps.value[4].todoist!).hasSuffix("11:00:00"), "a new time goes there too")
+        r.tick()
+        check(ids().last == "Call the bank" && ids().count == 2, "reminds of a task that is only in Todoist \(ids())")
+        r.answer(r.card, "done")
+        _ = wait(5) { server.log.contains("POST /tasks/\(once)/close") }
+        check(server.log.contains("POST /tasks/\(once)/close"), "and finishes it there")
+        td.forget()
+
+        print("on screen")
+        let x = Routine.shared
+        x.now = { at }
+        x.here = { true }
+        x.idle = { 0 }
+        at = Calendar.current.date(from: DateComponents(year: 2026, month: 12, day: 23, hour: 7, minute: 0))!
+        x.save(s)
+        Prefs.d.set(true, forKey: "allDisplays")
+        Islands.shared.rebuild()
+        if let i = Islands.shared.active {
+            spin(0.7)
+            Away.shared.apps.value = ["test.app"]
+            Away.shared.apply("test.app")
+            check(i.panel.alphaValue == 0, "hidden in a chosen app")
+            at = Calendar.current.date(bySettingHour: 7, minute: 45, second: 0, of: at)!
+            x.mark(x.steps.value[0], "done")
+            x.tick()
+            spin(0.8)
+            check(
+                i.island.mode == .toast && i.panel.alphaValue == 1 && !i.panel.ignoresMouseEvents
+                    && i.panel.collectionBehavior.contains(.fullScreenAuxiliary), "a reminder is seen there all the same")
+            shot(i.panel, "routine-one")
+            i.show(Toast(symbol: "speaker.wave.2.fill", title: "Volume", level: 0.5), for: 0.3)
+            spin(0.5)
+            let volume = i.island.toast?.level != nil
+            _ = wait(4) { i.island.toast?.due.isEmpty == false && i.island.mode == .toast }
+            x.tick()
+            check(volume && x.onScreen, "comes back after the volume was shown")
+            check(Escape.needed && Escape.press() && !x.onScreen, "Esc puts it away")
+            spin(1.3)
+            Away.shared.apply("test.app")
+            check(!i.lifted && i.panel.alphaValue == 0 && !i.panel.collectionBehavior.contains(.fullScreenAuxiliary), "then it hides again")
+            Away.shared.apps.value = []
+            Away.shared.apply("test.app")
+            at = Calendar.current.date(bySettingHour: 11, minute: 30, second: 0, of: at)!
+            x.tick()
+            spin(0.8)
+            check(x.card.count >= 4, "several at once")
+            shot(i.panel, "routine-many")
+            i.open(.routine)
+            i.island.pinned = true
+            x.tick()
+            spin(0.9)
+            check(x.card.isEmpty, "opening the list is an answer")
+            shot(i.panel, "routine-list")
+            i.open(.home)
+            spin(0.9)
+            shot(i.panel, "routine-home")
+            i.close(animated: false)
+            spin(0.7)
+            let w = NSWindow(
+                contentRect: NSRect(x: 0, y: 0, width: 676, height: 300), styleMask: [.borderless], backing: .buffered, defer: false)
+            w.isReleasedWhenClosed = false
+            w.backgroundColor = .black
+            w.contentView = NSHostingView(rootView: RoutineTab(editing: true).foregroundStyle(.white).padding(12))
+            w.orderFrontRegardless()
+            spin(0.5)
+            shot(w, "routine-edit")
+            w.close()
+        }
+        Islands.shared.all.forEach { $0.close() }
+        x.save([])
+    }
+    if group == "medicine" {
+        print("medicines")
+        let m = Medicines()
+        var at = Calendar.current.date(from: DateComponents(year: 2026, month: 12, day: 21, hour: 7, minute: 0))!  // a Monday
+        func go(_ h: Int, _ mi: Int, days: Int = 0) {
+            at = Calendar.current.date(
+                bySettingHour: h, minute: mi, second: 0, of: Calendar.current.date(byAdding: .day, value: days, to: at)!)!
+        }
+        let breakfast = Step(start: 510, text: "Breakfast")
+        let walk = Step(start: 600, text: "Walk", days: .weekdays)
+        var plan = [breakfast, walk]
+        var ticked: [UUID] = []
+        m.now = { at }
+        m.steps = { plan }
+        m.onLine = { ticked.append($0.id) }
+        func get(_ n: String) -> Medicine { m.list.value.first { $0.name == n }! }
+        func dues() -> [String] { m.due().map { "\($0.text) \($0.at)" }.sorted() }
+        var a = m.new()
+        a.name = "Alpha"
+        a.detail = "with food"
+        a.times = [1200, 480]
+        a.left = 10
+        m.save(a)
+        var b = m.new()
+        b.name = "Beta"
+        b.unit = .ml
+        b.each = 2.5
+        b.times = []
+        b.lines = [breakfast.id]
+        m.save(b)
+        var n = m.new()
+        n.name = "Needed"
+        n.times = []
+        n.apart = 4
+        n.left = 6
+        m.save(n)
+        check(
+            m.lines.map { "\($0.medicine.name) \($0.slot.at)" } == ["Alpha 480", "Beta 510", "Alpha 1200"] && dues().isEmpty,
+            "today’s times in order")
+        check(
+            get("Beta").amount == "2.5 ml" && get("Alpha").about == "1 tablet, with food"
+                && Medicine.Unit.drop.text(2) == "2 drops" && Medicine.Unit.tablet.text(0.5) == "0.5 tablet", "how much, in words")
+        go(8, 1)
+        check(dues() == ["Alpha 480"] && m.due()[0].insist && m.due()[0].detail == "1 tablet, with food", "due at its time")
+        Prefs.d.set(false, forKey: "medicineNames")
+        check(m.due()[0].text == "Time for your medicine" && m.due()[0].detail == nil, "names can stay hidden")
+        Prefs.d.removeObject(forKey: "medicineNames")
+        m.answer(m.due()[0], "done")
+        check(dues().isEmpty && get("Alpha").left == 9 && m.lines[0].dose?.state == .taken, "taken, and one less is left")
+        m.record(get("Alpha"), m.lines[0].slot, nil)
+        check(dues().count == 1 && get("Alpha").left == 10, "taking the tick away puts it back")
+        m.answer(m.due()[0], "skipped")
+        check(dues().isEmpty && get("Alpha").left == 10, "a skipped one stays in the box")
+        m.record(get("Alpha"), m.lines[0].slot, .taken)
+        go(8, 40)
+        check(dues().isEmpty && m.with(breakfast.id) == "Beta, 2.5 ml", "one that goes with the routine is said there")
+        m.follow(breakfast, "done")
+        check(m.lines[1].dose?.state == .taken && ticked == [breakfast.id], "ticking the line takes it")
+        m.follow(breakfast, nil)
+        check(m.lines[1].dose == nil, "and opening the line again undoes it")
+        m.record(get("Beta"), m.lines[1].slot, .taken)
+        check(ticked.count == 2, "taking it ticks the line")
+
+        print("when needed")
+        m.take(get("Needed"))
+        go(10, 0)
+        check(m.wait(get("Needed")).map { Clock.minute($0) == 760 } == true && get("Needed").left == 5, "says how long to wait")
+        go(12, 41)
+        check(m.wait(get("Needed")) == nil && !m.low(get("Needed")), "until the hours are over")
+        m.take(get("Needed"))
+        m.take(get("Needed"))
+        check(m.low(get("Needed")) && m.out(get("Needed")) == nil, "and when only a few are left")
+
+        print("changes")
+        a = get("Alpha")
+        a.times = [540, 1200]
+        m.save(a)
+        go(12, 50)
+        check(dues().isEmpty && m.lines.first { $0.slot.at == 540 }?.dose?.state == .taken, "a changed time doesn’t ask twice")
+        plan = [walk]
+        m.dropped([breakfast])
+        check(
+            get("Beta").times == [510] && get("Beta").lines.isEmpty && dues().isEmpty
+                && m.lines.first { $0.medicine.name == "Beta" }?.dose?.state == .taken, "a deleted line leaves its time behind")
+        go(23, 0)
+        check(dues() == ["Alpha 1200"], "still open late in the evening")
+        go(0, 5, days: 1)
+        m.settle()
+        check(dues().isEmpty, "not hours after midnight \(dues())")
+        a = get("Alpha")
+        a.times = [540, 1410]
+        m.save(a)
+        go(0, 10, days: 1)
+        m.settle()
+        check(dues() == ["Alpha 1410"], "a late one can still be answered after midnight \(dues())")
+        m.answer(m.due()[0], "done")
+        check(m.doses.value.last?.day == "2026-12-22" && dues().isEmpty, "and counts for the day before")
+        go(9, 30, days: 2)
+        m.settle()
+        let missed = m.doses.value.filter { $0.state == .missed }.map { "\($0.day) \($0.due!)" }.sorted()
+        check(
+            missed == [
+                "2026-12-21 1200", "2026-12-22 510", "2026-12-22 540", "2026-12-23 1410", "2026-12-23 510", "2026-12-23 540",
+                "2026-12-24 1410", "2026-12-24 510", "2026-12-24 540",
+            ], "days without an answer are on record \(missed)")
+        m.settle()
+        check(m.doses.value.filter { $0.state == .missed }.count == 9, "only once")
+        let one = m.doses.value.first { $0.state == .missed && $0.due == 1200 }!
+        let left = get("Alpha").left!
+        m.correct(one, .taken)
+        check(get("Alpha").left == left - 1 && m.past(7).first { $0.medicine.name == "Alpha" }?.taken == 3, "a record can be corrected")
+
+        print("running out")
+        var w = m.new()
+        w.name = "Weekly"
+        w.days = [Calendar.current.component(.weekday, from: at)]
+        w.times = [600]
+        w.left = 3
+        m.save(w)
+        check(m.out(get("Weekly")).map { $0.n == 21 } == true && !m.low(get("Weekly")), "counts by the plan")
+        m.record(get("Weekly"), m.lines.first { $0.medicine.name == "Weekly" }!.slot, .taken)
+        go(9, 0, days: 1)
+        check(
+            m.next(get("Weekly")).map { Usage.key($0) } == "2027-01-01", "knows the next day \(String(describing: m.next(get("Weekly"))))")
+        w = get("Weekly")
+        w.left = 0
+        m.save(w)
+        check(m.low(get("Weekly")) && m.rest(get("Weekly")) == "None left", "says when none are left")
+        m.add(30, to: get("Weekly"))
+        check(get("Weekly").left == 30 && !m.low(get("Weekly")), "a new box")
+        var c = m.new()
+        c.name = "Course"
+        c.times = [1080]
+        c.last = Usage.key(Calendar.current.date(byAdding: .day, value: 1, to: at)!)
+        c.left = 2
+        m.save(c)
+        check(m.out(get("Course")) == nil && !m.low(get("Course")), "enough to the last day is enough")
+        go(19, 0, days: 2)
+        check(!m.current(get("Course")) && !dues().contains { $0.hasPrefix("Course") }, "over after its last day")
+        m.stop(get("Beta"))
+        check(
+            !dues().contains { $0.hasPrefix("Beta") } && m.past(30).contains { $0.medicine.name == "Beta" },
+            "stopped, with its history kept")
+        m.resume(get("Beta"))
+        check(m.current(get("Beta")) && !dues().contains { $0.hasPrefix("Beta") }, "taken up again from now on")
+        m.delete(get("Course"))
+        check(!m.list.value.contains { $0.name == "Course" } && !m.doses.value.contains { $0.medicine == c.id }, "deleted with its history")
+        check(
+            MedicineForm.number("12,5") == 12.5 && MedicineForm.number(" 30 ") == 30 && MedicineForm.number("many") == nil
+                && MedicineForm.number("-1") == nil, "reads numbers")
+
+        print("on paper")
+        for i in 0..<14 {
+            m.doses.value.append(
+                Dose(medicine: get("Needed").id, day: Usage.key(at), state: .taken, at: at.addingTimeInterval(Double(-i) * 60), amount: 1))
+        }
+        for i in 0..<60 {
+            let d = at.addingTimeInterval(Double(-i) * 40000)
+            m.doses.value.append(
+                Dose(
+                    medicine: get("Alpha").id, day: Usage.key(d), slot: "x\(i)", due: 540, state: i % 9 == 0 ? .missed : .taken, at: d,
+                    amount: 1))
+        }
+        let pdf = out.appendingPathComponent("medicine.pdf")
+        let rows = m.past(30)
+        let count = rows.flatMap(\.doses).count
+        check(MedicineReport.write(rows, 30, to: pdf, now: at), "writes a PDF")
+        if let d = PDFDocument(url: pdf) {
+            let t = d.string ?? ""
+            check(
+                d.pageCount > 1 && t.contains("Medicine history") && t.contains("Alpha") && t.contains("No record")
+                    && t.components(separatedBy: "2026").count > count, "with every entry, on \(d.pageCount) pages")
+            for i in 0..<min(2, d.pageCount) {
+                let p = d.page(at: i)!.thumbnail(of: NSSize(width: 1190, height: 1684), for: .mediaBox)
+                try? NSBitmapImageRep(data: p.tiffRepresentation!)?.representation(using: .png, properties: [:])?.write(
+                    to: out.appendingPathComponent("medicine-page\(i + 1).png"))
+            }
+        }
+
+        print("understanding a sentence")
+        let now = Calendar.current.date(from: DateComponents(year: 2026, month: 12, day: 23, hour: 10, minute: 30))!  // a Wednesday
+        func r(_ s: String) -> String {
+            let e = When.read(s, now: now)
+            return [e.title, e.day.map(Usage.key) ?? "-", e.minute.map { String(format: "%02d:%02d", $0 / 60, $0 % 60) } ?? "-"]
+                .joined(separator: "|") + (e.again.map { "|" + $0.words } ?? "") + (e.urgent > 1 ? "|u\(e.urgent)" : "")
+                + (e.list.map { "|#" + $0 } ?? "")
+        }
+        for (s, x) in [
+            ("Call the bank tomorrow 4pm", "Call the bank|2026-12-24|16:00"),
+            ("tomorrow at 4 call the bank", "call the bank|2026-12-24|16:00"),
+            ("Call the bank at 4 tomorrow", "Call the bank|2026-12-24|16:00"),
+            ("Lunch with Sam fri 1pm", "Lunch with Sam|2026-12-25|13:00"),
+            ("Send invoice on Friday", "Send invoice|2026-12-25|-"), ("Dentist next friday 10:30", "Dentist|2027-01-01|10:30"),
+            ("Pay rent every month", "Pay rent|2026-12-23|-|every month"),
+            ("Pay rent on the 1st every month", "Pay rent|2027-01-01|-|every month"),
+            ("Stocktake every weekday at 10am", "Stocktake|2026-12-24|10:00|every weekday"),
+            ("Gym every mon, wed and fri at 7am", "Gym|2026-12-25|07:00|every mon, wed, fri"),
+            ("Water plants every 3 days", "Water plants|2026-12-23|-|every 3 days"),
+            ("Trash every other week", "Trash|2026-12-23|-|every 2 weeks"), ("Stretch in 20 minutes", "Stretch|2026-12-23|10:50"),
+            ("Check oven in half an hour", "Check oven|2026-12-23|11:00"), ("Renew passport in 2 weeks", "Renew passport|2027-01-06|-"),
+            ("Book flights 12 January", "Book flights|2027-01-12|-"), ("Book flights Jan 12, 2028", "Book flights|2028-01-12|-"),
+            ("Party on 31st of December at 9pm", "Party|2026-12-31|21:00"), ("Report 2027-02-03", "Report|2027-02-03|-"),
+            ("Movie tonight", "Movie|2026-12-23|20:00"), ("Dinner tonight at 9", "Dinner|2026-12-23|21:00"),
+            ("Run tomorrow morning", "Run|2026-12-24|09:00"), ("Walk in the evening", "Walk|2026-12-23|19:00"),
+            ("Call mom at 9am", "Call mom|2026-12-24|09:00"), ("Lunch at noon", "Lunch|2026-12-23|12:00"),
+            ("Meeting tomorrow 2-3pm", "Meeting|2026-12-24|14:00"), ("Meeting friday 16:30", "Meeting|2026-12-25|16:30"),
+            ("Remind me to buy milk today", "buy milk|2026-12-23|-"), ("Plan trip next week", "Plan trip|2026-12-28|-"),
+            ("Clean desk this weekend", "Clean desk|2026-12-26|-"), ("Ship it day after tomorrow", "Ship it|2026-12-25|-"),
+            ("Fix the login tomorrow p1", "Fix the login|2026-12-24|-|u4"), ("Email Kim #Work today !!", "Email Kim|2026-12-23|-|u3|#Work"),
+            // What looks like a date and isn’t one stays.
+            ("Buy sun cream", "Buy sun cream|-|-"), ("Buy 2 eggs", "Buy 2 eggs|-|-"), ("Read 1984", "Read 1984|-|-"),
+            ("Pay $4.50 to Ana", "Pay $4.50 to Ana|-|-"), ("Meet at 4 Main Street", "Meet at 4 Main Street|-|-"),
+            ("Ask if I may leave", "Ask if I may leave|-|-"), ("Finish the monthly report", "Finish the monthly report|-|-"),
+            ("Update to 2.10", "Update to 2.10|-|-"), ("Save 20% on shoes", "Save 20% on shoes|-|-"),
+            ("Fix issue #42", "Fix issue #42|-|-"),
+            ("Watch “Tomorrow Never Dies” friday", "Watch “Tomorrow Never Dies”|2026-12-25|-"), ("tomorrow 4pm", "|2026-12-24|16:00"),
+            ("Party 30 February", "Party|-|-"), ("", "|-|-"),
+        ] { check(r(s) == x, "“\(s)” is \(r(s))" + (r(s) == x ? "" : ", not \(x)")) }
+        check(
+            Again(unit: .month).next(now, after: now.addingTimeInterval(86400 * 70))
+                == Calendar.current.date(byAdding: .month, value: 3, to: now)
+                && Usage.key(Again(unit: .week, on: [2, 4]).next(now, after: now)) == "2026-12-28",
+            "the next time of something that repeats")
+        let rule = Again(unit: .week, on: [2, 4]).rule
+        check(
+            rule.frequency == .weekly && rule.daysOfTheWeek?.count == 2 && Again(unit: .day, every: 3).rule.interval == 3,
+            "repeats in Reminders")
+        let store = EKEventStore()
+        let rem = Reminders.make(When.read("Pay rent on the 1st at 9am every month p1", now: now), in: store, known: true)
+        check(
+            rem.title == "Pay rent" && rem.dueDateComponents?.day == 1 && rem.dueDateComponents?.hour == 9 && rem.alarms?.count == 1
+                && rem.recurrenceRules?.count == 1 && rem.priority == 1, "rings at the right time in Reminders")
+
+        print("quick add")
+        func finish(_ f: @escaping () async -> Void) {
+            var d = false
+            Task { @MainActor in
+                await f()
+                d = true
+            }
+            _ = wait(10) { d }
+        }
+        let q = QuickAdd.shared
+        let h = Hub.shared
+        h.todos.value = []
+        check(q.place == .todo && !q.ready(.todoist), "works without any account")
+        finish { await q.save(When.read("Call the bank tomorrow 4pm")).value }
+        check(
+            h.todos.value.first.map { $0.text == "Call the bank" && $0.timed == true && $0.due != nil && $0.when != nil } == true,
+            "keeps it here")
+        finish { await q.save(When.read("Water the plants every 2 days")).value }
+        let was = h.todos.value[0].due!
+        Todo.tick(h.todos.value[0].id)
+        check(
+            !h.todos.value[0].done && h.todos.value[0].due! == Calendar.current.date(byAdding: .day, value: 2, to: was),
+            "something that repeats moves on")
+        let old = try? JSONDecoder().decode([Todo].self, from: Data(#"[{"id":"\#(UUID().uuidString)","text":"Old","done":false}]"#.utf8))
+        check(old?.first?.text == "Old", "reads lists from before")
+        let server = PretendTodoist(today: "2026-12-23", tomorrow: "2026-12-24", minute: 540)
+        _ = wait(4) { server.port != 0 }
+        Todoist.root = "http://127.0.0.1:\(server.port)"
+        let td = Todoist.shared
+        td.connect("pretend")
+        finish { _ = await td.project("Side Work") }
+        check(q.place == .todoist, "Todoist once it’s connected")
+        finish { await q.save(When.read("Email Kim #sidework p1 friday 10am", now: now)).value }
+        finish { await q.save(When.read("Gym every mon and wed at 7am #nowhere", now: now)).value }
+        let sent = server.locked { $0 }
+        check(
+            sent.count == 2 && sent[0]["content"] as? String == "Email Kim" && sent[0]["project_id"] as? String == "p0"
+                && (sent[0]["due"] as? [String: Any])?["date"] as? String == "2026-12-25T10:00:00", "goes to the right project and time")
+        check(
+            sent.last?["content"] as? String == "Gym #nowhere"
+                && Todoist.fields(When.read("Gym every mon and wed at 7am", now: now))["due_string"] as? String
+                    == "every mon, wed at 07:00 starting 28 Dec 2026",
+            "an unknown project stays in the text")
+        check(Todoist.fields(Entry(title: "x"))["due_string"] == nil, "no date when there is none")
+        server.fail = ["Lost"]
+        let before = h.todos.value.count
+        finish { await q.save(When.read("Lost")).value }
+        check(h.todos.value.count == before + 1 && h.todos.value[0].text == "Lost", "nothing is lost when Todoist doesn’t answer")
+        finish { check(await td.remove(sent[0]["id"] as! String), "can be undone") }
+        check(server.locked { $0.count } == 1, "and is gone there")
+        td.forget()
+
+        print("on screen")
+        let rt = Routine()
+        rt.medicines = m
+        rt.now = { at }
+        rt.here = { true }
+        rt.idle = { 0 }
+        Prefs.d.set(false, forKey: "routineSound")
+        h.todos.value = [
+            Todo(
+                text: "Call the bank", due: Calendar.current.date(bySettingHour: 8, minute: 0, second: 0, of: at.addingTimeInterval(86400)),
+                timed: true)
+        ]
+        m.list.value.removeAll { $0.name == "Beta" || $0.name == "Weekly" }
+        a = get("Alpha")
+        a.times = [540]
+        a.left = 40
+        m.save(a)
+        go(8, 1, days: 1)
+        check(rt.due().map(\.text) == ["Call the bank"], "a to-do with a time is said too \(rt.due().map(\.text))")
+        Islands.shared.rebuild()
+        spin(0.7)
+        rt.tick()
+        rt.answer(rt.card, "done")
+        check(h.todos.value[0].done, "and ticked from there")
+        go(9, 0)
+        rt.tick()
+        spin(0.8)
+        check(rt.card.count == 1 && rt.onScreen, "the reminder comes up")
+        if let i = Islands.shared.active { shot(i.panel, "medicine-card") }
+        spin(0.6)
+        m.record(get("Alpha"), m.lines[0].slot, .taken)
+        rt.tick()
+        check(rt.card.isEmpty && !rt.onScreen, "and goes away when it’s ticked somewhere else")
+        a = get("Alpha")
+        a.left = 4
+        m.save(a)
+        spin(0.7)
+        m.record(get("Alpha"), m.lines[0].slot, nil)
+        m.record(get("Alpha"), m.lines[0].slot, .taken)
+        let warned = wait(3) { Islands.shared.active?.island.toast?.detail?.hasPrefix("Runs out in") == true }
+        spin(0.7)
+        check(warned, "says that it runs out")
+        if let i = Islands.shared.active { shot(i.panel, "medicine-low") }
+        Islands.shared.all.forEach { $0.close(animated: false) }
+
+        q.show("Call the bank tomorrow 4pm")
+        spin(0.5)
+        shot(q.panel!, "add-bar")
+        let armed = Escape.needed
+        Escape.press()
+        check(armed && q.panel?.isVisible == false && q.text == "Call the bank tomorrow 4pm", "Esc closes it and keeps the text")
+        q.show()
+        spin(0.2)
+        q.plain = true
+        check(q.entry.title == "Call the bank tomorrow 4pm" && q.entry.day == nil, "the date can be turned down")
+        q.plain = false
+        h.todos.value = []
+        check(
+            q.key(36) && q.panel?.isVisible == false && wait(2) { h.todos.value.first?.text == "Call the bank" } && q.text.isEmpty,
+            "Return adds it")
+        spin(0.8)
+        if let i = Islands.shared.active {
+            shot(i.panel, "add-done")
+            i.island.toast?.choices.first?.run()
+            check(h.todos.value.isEmpty, "Undo takes it back")
+        }
+        q.show("tomorrow 4pm")
+        _ = q.key(36)
+        check(q.panel?.isVisible == true && q.note != nil, "asks what it’s about")
+        q.text = ""
+        q.hide()
+        let f = CommandFinder()
+        f.query = "call the bank tomorrow 4pm"
+        check(f.results.first?.id == "task", "search offers it too")
+        f.query = "safari"
+        check(!f.results.contains { $0.id == "task" }, "but not for everything")
+
+        // The page itself, with made-up medicines.
+        let s0 = Medicines.shared
+        let real = Date()
+        func demo(_ n: String, _ d: String, _ t: [Int], _ left: Double?, _ f: (inout Medicine) -> Void = { _ in }) -> Medicine {
+            var x = s0.new()
+            x.name = n
+            x.detail = d
+            x.times = t
+            x.left = left
+            x.first = Usage.key(real.addingTimeInterval(-86400 * 40))
+            x.settled = Usage.key(real.addingTimeInterval(-86400))
+            f(&x)
+            return x
+        }
+        s0.list.value = [
+            demo("Vitamin D", "1000 IU", [540], 64), demo("Magnesium", "after dinner", [1230], 5),
+            demo("Eye drops", "both eyes", [480, 840, 1200], nil) {
+                $0.unit = .drop
+                $0.each = 2
+            },
+            demo("Ibuprofen", "200 mg", [], 18) { $0.apart = 6 },
+        ]
+        for d in 1..<30 {
+            let day = real.addingTimeInterval(-86400 * Double(d))
+            for x in s0.list.value {
+                for t in x.times where !(d % 11 == 0 && t == 840) {
+                    s0.doses.value.append(
+                        Dose(
+                            medicine: x.id, day: Usage.key(day), slot: "\(t)", due: t, state: d % 7 == 0 && t > 800 ? .missed : .taken,
+                            at: Calendar.current.date(bySettingHour: t / 60, minute: t % 60, second: 0, of: day)!, amount: x.each))
+                }
+            }
+        }
+        if let l = s0.lines.first { s0.record(l.medicine, l.slot, .taken) }
+        if let i = Islands.shared.active {
+            i.open(.medicine)
+            i.island.pinned = true
+            spin(1)
+            shot(i.panel, "medicine-list")
+            s0.draft = s0.new()
+            spin(0.6)
+            shot(i.panel, "medicine-new")
+            Routine.shared.steps.value = [Step(start: 510, text: "Breakfast"), Step(start: 1170, text: "Dinner")]
+            var both = s0.list.value[1]
+            both.lines = [Routine.shared.steps.value[1].id]
+            both.last = Usage.key(real.addingTimeInterval(86400 * 9))
+            s0.draft = nil
+            spin(0.1)
+            s0.draft = both
+            spin(0.6)
+            shot(i.panel, "medicine-routine")
+            s0.draft = nil
+            spin(0.1)
+            var needs = s0.list.value[3]
+            needs.name = "Ibuprofen"
+            s0.draft = needs
+            spin(0.6)
+            shot(i.panel, "medicine-needed")
+            s0.draft = nil
+            spin(0.1)
+            var often = s0.list.value[2]
+            often.days = [2, 4, 6]
+            s0.draft = often
+            spin(0.6)
+            shot(i.panel, "medicine-often")
+            s0.draft = nil
+            Routine.shared.steps.value = []
+            i.open(.todo)
+            h.todos.value = [
+                Todo(text: "Call the bank", due: real.addingTimeInterval(86400), timed: true),
+                Todo(
+                    text: "Water the plants", due: Calendar.current.startOfDay(for: real), timed: false, again: Again(unit: .day, every: 3)),
+                Todo(text: "Book the studio"),
+            ]
+            spin(0.6)
+            shot(i.panel, "add-todo")
+            i.open(.tools)
+            spin(0.6)
+            shot(i.panel, "medicine-tools")
+            i.close(animated: false)
+        }
+        func page<V: View>(_ v: V, _ n: String) {
+            let w = NSWindow(
+                contentRect: NSRect(x: 0, y: 0, width: 676, height: 300), styleMask: [.borderless], backing: .buffered, defer: false)
+            w.isReleasedWhenClosed = false
+            w.appearance = NSAppearance(named: .darkAqua)
+            w.backgroundColor = .black
+            w.contentView = NSHostingView(rootView: v.foregroundStyle(.white).padding(12))
+            w.orderFrontRegardless()
+            spin(0.5)
+            shot(w, n)
+            w.close()
+        }
+        page(MedicineTab(history: true), "medicine-history")
+        page(MedicineTab(history: true, span: 90), "medicine-history90")
+        s0.list.value = []
+        s0.doses.value = []
+        page(MedicineTab(), "medicine-empty")
+        Islands.shared.all.forEach { $0.close() }
+        h.todos.value = []
     }
     if group == "links" {
         let fm = FileManager.default

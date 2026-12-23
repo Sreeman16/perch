@@ -38,7 +38,8 @@ struct Peek: View {
                 TimelineView(.everyMinute) { c in
                     VStack(alignment: .leading, spacing: 1) {
                         Text(c.date, format: .dateTime.weekday(.wide).day().month(.wide)).font(.system(size: 13, weight: .semibold))
-                        Text("Click to open").font(.system(size: 12)).foregroundStyle(Look.dim)
+                        Text(Routine.shared.next.map { "\($0.title), \(Clock.show($0.start))" } ?? "Click to open").font(.system(size: 12))
+                            .foregroundStyle(Look.dim).lineLimit(1)
                     }
                 }
                 Spacer()
@@ -54,7 +55,9 @@ struct Peek: View {
 struct ToastView: View {
     @ObservedObject var island: Island
     var body: some View {
-        if let t = island.toast, let x = t.long {
+        if let t = island.toast, !t.due.isEmpty {
+            RemindCard(island: island, due: t.due)
+        } else if let t = island.toast, let x = t.long {
             LongToast(island: island, toast: t, text: x)
         } else if let t = island.toast {
             HStack(spacing: 12) {

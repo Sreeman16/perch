@@ -6,7 +6,9 @@ struct FilesPage: View {
         Section {
             Switch(
                 "Shake while dragging to open Files beside the pointer", "shake", true,
-                "Works with files, links, text and pictures from any app."
+                Shelf.holdallShakes
+                    ? "Another app that opens on a shake is running, so only that one opens. To use Files instead, turn off the shake there."
+                    : "Works with files, links, text and pictures from any app."
             ) { Shelf.shared.update() }
             Switch(
                 "Keep files here after quitting", "keepFiles", true,

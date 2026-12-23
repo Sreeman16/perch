@@ -2,7 +2,10 @@ import SwiftUI
 
 /// Small helper for services that answer in JSON. Nothing is cached or kept between calls.
 enum Web {
-    static func json(_ url: String, _ query: [(String, String)] = [], headers: [String: String] = [:], body: [String: Any]? = nil) async
+    static func json(
+        _ url: String, _ query: [(String, String)] = [], headers: [String: String] = [:], body: [String: Any]? = nil, method: String? = nil
+    )
+        async
         -> (code: Int, json: Any?)
     {
         var c = URLComponents(string: url)!
@@ -16,6 +19,7 @@ enum Web {
             r.httpBody = try? JSONSerialization.data(withJSONObject: body)
             r.setValue("application/json", forHTTPHeaderField: "Content-Type")
         }
+        if let method { r.httpMethod = method }
         guard let (d, a) = try? await URLSession(configuration: .ephemeral).data(for: r) else { return (0, nil) }
         return ((a as? HTTPURLResponse)?.statusCode ?? 0, try? JSONSerialization.jsonObject(with: d))
     }

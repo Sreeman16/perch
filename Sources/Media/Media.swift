@@ -61,6 +61,18 @@ final class Media: ObservableObject {
         helper = p
         input = inp.fileHandleForWriting
     }
+    /// The title macOS gives when asked from scratch: empty when nothing is playing, nil when it doesn’t answer.
+    static func askAgain() async -> String? {
+        guard let lib = Bundle.main.url(forResource: "nowplaying", withExtension: "dylib"),
+            let pl = Bundle.main.url(forResource: "nowplaying", withExtension: "pl")
+        else { return nil }
+        // The helper stops when its input closes, which is after two seconds here.
+        let r = await Shell.run("/bin/sh", ["-c", "sleep 2 | /usr/bin/perl \"$0\" \"$1\"", pl.path, lib.path])
+        guard let line = r.out.split(separator: "\n").last,
+            let j = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any], j["error"] == nil
+        else { return nil }
+        return j["title"] as? String ?? ""
+    }
     func stop() {
         helper?.terminationHandler = nil
         try? input?.close()

@@ -18,9 +18,11 @@ enum Escape {
             (Wheel.shared.on, { Wheel.shared.close() }),
             (TextActions.shared.panel?.isVisible == true, { TextActions.shared.close() }),
             (Palette.shared.panel?.isVisible == true, { Palette.shared.hide() }),
+            (QuickAdd.shared.panel?.isVisible == true, { QuickAdd.shared.hide() }),
             (Voice.shared.dictating, { Voice.shared.cancel() }),
             (Magnifier.shared.on, { Magnifier.shared.stop() }),
             (Spotlight.shared.on, { Spotlight.shared.toggle() }),
+            (!Routine.shared.card.isEmpty && Routine.shared.onScreen, { Routine.shared.putAway() }),
             (Islands.shared.all.contains(where: \.opened), { Islands.shared.all.filter(\.opened).forEach { $0.close(animated: true) } }),
             (Shelf.shared.visible, { Shelf.shared.close() }),
         ]

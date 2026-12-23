@@ -47,8 +47,12 @@ void perch_stream(void) { @autoreleasepool {
     void (*reg)(dispatch_queue_t) = dlsym(h, "MRMediaRemoteRegisterForNowPlayingNotifications");
     if (!getInfo || !getPID || !getPlaying || !reg) { emit(@{@"error": @"unavailable"}); exit(1); }
     reg(dispatch_get_main_queue());
-    for (NSString *n in @[@"InfoDidChange", @"ApplicationIsPlayingDidChange", @"ApplicationDidChange"])
-        [NSNotificationCenter.defaultCenter addObserverForName:[@"kMRMediaRemoteNowPlaying" stringByAppendingString:n] object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *x) { soon(); }];
+    for (NSString *n in @[@"InfoDidChange", @"ApplicationIsPlayingDidChange", @"ApplicationDidChange"]) {
+        // macOS knows the exact name. Without it, changes would never be heard.
+        NSString *symbol = [NSString stringWithFormat:@"kMRMediaRemoteNowPlaying%@Notification", n];
+        CFStringRef *known = dlsym(h, symbol.UTF8String);
+        [NSNotificationCenter.defaultCenter addObserverForName:known ? (__bridge NSString *)*known : symbol object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *x) { soon(); }];
+    }
     dispatch_source_t in = dispatch_source_create(DISPATCH_SOURCE_TYPE_READ, 0, 0, dispatch_get_main_queue());
     dispatch_source_set_event_handler(in, ^{
         char b[256]; ssize_t n = read(0, b, sizeof b - 1);

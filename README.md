@@ -26,6 +26,9 @@ Point at the notch to peek, and click to open it. Esc closes anything Perch has 
 
 - Music: what's playing, lyrics, a volume for each app, and what you listened to
 - Files: drop files on the notch and drag them out later, resize, convert, zip, AirDrop, or send to a phone with LocalSend
+- Medicine: reminders that wait for an answer, how much is left, and a history you can print for your doctor
+- Quick add: press ⌃⌥N and type “Call the bank tomorrow 4pm”. It goes to Todoist, Apple Reminders or Perch's own list
+- Daily routine: paste your day with a time on each line, get a reminder for each thing, and keep it in step with Todoist
 - Time: timers, Pomodoro, calendar, reminders, meeting alerts, world clock and screen time
 - Text: clipboard history, snippets, notes, dictation, translation, and rewriting on your Mac
 - Screen: screenshots with markup, long screenshots, magnifier, extra brightness, and brightness for external displays
@@ -49,7 +52,7 @@ Fan speed and staying awake with the lid closed need a small helper that runs as
 
 ## Privacy
 
-Perch has no account, no ads and no tracking. Your files, clipboard, notes and speech stay on your Mac.
+Perch has no account, no ads and no tracking. Your files, clipboard, notes, medicines and speech stay on your Mac.
 
 It goes online only for these:
 

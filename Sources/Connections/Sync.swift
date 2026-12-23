@@ -183,5 +183,6 @@ enum Everything {
         Monitors.shared.update()
         Listening.shared.update()
         LyricsBar.update()
+        Routine.shared.update()
     }
 }

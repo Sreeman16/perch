@@ -65,9 +65,20 @@ struct ShakeDetector {
 final class Shelf: ObservableObject {
     static let shared = Shelf()
     private var monitor: Any?, timer: Timer?, baseline = 0, dragging = false, ticks = 0, shaken = false, detector = ShakeDetector(level: 1)
+    private var elsewhere = false
     private var panel: IslandPanel?
     @Published var dropping = false
     var visible: Bool { panel?.isVisible == true }
+
+    /// Holdall opens a shelf on the same shake. While it is open and set to do so, one shake opens only its shelf.
+    static let holdall = "local.holdall.app"
+    static var holdallShakes: Bool {
+        leaves(
+            to: !NSRunningApplication.runningApplications(withBundleIdentifier: holdall).isEmpty,
+            shake: UserDefaults(suiteName: holdall)?.object(forKey: "shake"))
+    }
+    /// Holdall saves the setting only once it is changed, and it starts switched on.
+    static func leaves(to running: Bool, shake: Any?) -> Bool { running && (shake as? Bool ?? true) }
 
     func update() {
         if let m = monitor {
@@ -104,9 +115,10 @@ final class Shelf: ObservableObject {
             let p = NSPasteboard(name: .drag)
             guard ticks % 4 == 0, p.changeCount != baseline, Intake.canRead(p) else { return }
             dragging = true
+            elsewhere = Self.holdallShakes
             detector = ShakeDetector(level: 1)
         }
-        if detector.add(NSEvent.mouseLocation, at: ProcessInfo.processInfo.systemUptime) {
+        if !elsewhere, detector.add(NSEvent.mouseLocation, at: ProcessInfo.processInfo.systemUptime) {
             shaken = true
             show(at: NSEvent.mouseLocation)
         }

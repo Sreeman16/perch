@@ -10,7 +10,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var trusted = Access.accessibility
 
     /// Files can also be dropped on the app or opened with it.
-    /// perch://show?title=…&detail=…, perch://timer?minutes=25 and perch://open?tab=notes, for scripts and Shortcuts.
+    /// perch://show?title=…&detail=…, perch://timer?minutes=25, perch://add?text=… and perch://open?tab=notes, for scripts and Shortcuts.
     func application(_ app: NSApplication, open urls: [URL]) {
         let f = urls.filter(\.isFileURL)
         if !f.isEmpty {
@@ -29,6 +29,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                         for: 4)
                 }
             case "timer": if let m = q["minutes"].flatMap(Double.init), (0.1...1440).contains(m) { Hub.shared.timer.start(m * 60) }
+            // Only fills in the text. Adding it is up to the person.
+            case "add": QuickAdd.shared.show(q["text"].map { String($0.prefix(300)) })
             case "settings": SettingsWindow.show(q["page"].flatMap(Page.init(rawValue:)))
             case "close": Islands.shared.all.forEach { $0.close(animated: true) }
             case "open":
@@ -67,6 +69,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         Mixer.shared.stop()
         Agents.shared.stop()
         h.media.stop()
+        Routine.shared.steps.flush()
+        Routine.shared.days.flush()
+        Medicines.shared.list.flush()
+        Medicines.shared.doses.flush()
         h.todos.flush()
         h.notes.flush()
         h.snippets.flush()
@@ -236,6 +242,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         add("Open \(appName)", #selector(openIt))
         add("Search…", #selector(search))
+        add("Quick Add…", #selector(quickAdd))
         add("Files", #selector(files))
         m.addItem(.separator())
         add("Settings…", #selector(settings), ",")
@@ -252,6 +259,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         Islands.shared.active?.island.pinned = true
     }
     @objc private func search() { Palette.shared.show() }
+    @objc private func quickAdd() { QuickAdd.shared.show() }
     @objc private func settings() { SettingsWindow.show() }
     @objc private func update() { Updater.check(quiet: false) }
     @objc private func quit() { NSApp.terminate(nil) }

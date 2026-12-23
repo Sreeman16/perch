@@ -66,6 +66,7 @@ extension HotKeys {
     /// Registers the shortcuts that are turned on.
     static func update() {
         var k: [(Key, () -> Void)] = [(.init(code: kVK_Space, mods: controlKey | optionKey), { Palette.shared.toggle() })]
+        if Prefs.quickAdd { k.append((.init(code: kVK_ANSI_N, mods: controlKey | optionKey), { QuickAdd.shared.toggle() })) }
         if Prefs.switcher { k.append((.init(code: kVK_Tab, mods: optionKey), { Switcher.shared.advance() })) }
         if Prefs.dictation { k.append((.init(code: kVK_ANSI_D, mods: controlKey | optionKey), { Voice.shared.dictate() })) }
         if Prefs.spotlight {

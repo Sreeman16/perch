@@ -93,6 +93,8 @@ struct OpenPanel: View {
                 case .calendar: CalendarTab()
                 case .reminders: TasksTab()
                 case .todo: TodoTab()
+                case .routine: RoutineTab()
+                case .medicine: MedicineTab()
                 case .notes: NotesTab()
                 case .calculator: CalculatorTab()
                 case .emoji: EmojiTab()

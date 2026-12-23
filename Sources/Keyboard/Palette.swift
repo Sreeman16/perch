@@ -66,6 +66,7 @@ final class CommandFinder: ObservableObject {
             },
             Command(id: "play", title: h.media.playing ? "Pause Music" : "Play Music", symbol: "playpause.fill") { h.media.send(.toggle) },
             Command(id: "next", title: "Next Song", symbol: "forward.fill") { h.media.send(.next) },
+            Command(id: "add", title: "Quick Add a Task", symbol: "plus") { QuickAdd.shared.show() },
             Command(id: "settings", title: "\(appName) Settings", symbol: "gearshape.fill") { SettingsWindow.show() },
         ]
         if h.timer.active {
@@ -190,6 +191,13 @@ final class CommandFinder: ObservableObject {
                     b.clearContents()
                     b.setString(t, forType: .string)
                 }, at: 0)
+        }
+        let e = When.read(q)
+        if e.day != nil, !e.title.isEmpty, q.contains(" ") {
+            let c = Command(id: "task", title: "Add “\(e.title)”, \(e.when() ?? "")", symbol: "plus", hint: QuickAdd.shared.place.label) {
+                QuickAdd.shared.save(e)
+            }
+            r.insert(c, at: min(r.count, r.first.map { ["timer", "calc"].contains($0.id) } ?? false ? 1 : 0))
         }
         if let u = WebTab.url(0, q) {
             r = Array(r.prefix(8))

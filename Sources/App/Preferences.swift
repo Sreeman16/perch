@@ -27,6 +27,12 @@ enum Prefs {
     static var showCamera: Bool { bool("showCamera", true) }
     static var eventAlerts: Bool { bool("eventAlerts", true) }
     static var lookAway: Bool { bool("lookAway", false) }
+    static var routineSound: Bool { bool("routineSound", true) }
+    static var routineOver: Bool { bool("routineOver", true) }
+    static var todoistRemind: Bool { bool("todoistRemind", true) }
+    static var medicineNames: Bool { bool("medicineNames", true) }
+    static var medicineEarly: Int { Int(number("medicineEarly", 7)) }
+    static var quickAdd: Bool { bool("quickAdd", true) }
     static var standUp: Bool { bool("standUp", false) }
     static var drinkWater: Bool { bool("drinkWater", false) }
     static var cleanLinks: Bool { bool("cleanLinks", false) }

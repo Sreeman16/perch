@@ -102,9 +102,51 @@ final class LiveCheck: ObservableObject {
             return yes(abs(b - to) < 0.03, "Changed and put back", "The volume didn’t follow")
         }
         await step("Now Playing") {
-            yes(
-                !h.media.broken, h.media.track.map { _ in "Sees what’s playing" } ?? "Connected, nothing is playing",
-                "macOS isn’t sharing what’s playing")
+            guard !h.media.broken, let now = await Media.askAgain() else { return (.failed, "macOS isn’t sharing what’s playing") }
+            // What Perch already shows has to be what macOS says when asked from scratch.
+            let same = await until(3) { (h.media.track?.title ?? "") == now }
+            return yes(
+                same, now.isEmpty ? "Connected, nothing is playing" : "Shows what’s playing", "Perch missed a change in what’s playing")
+        }
+        await step("Daily routine") {
+            let r = Routine.shared
+            guard r.card.isEmpty else { return (.works, "One is on screen now") }
+            guard Routine.unlocked else { return (.needs, "The screen is locked") }
+            r.sample()
+            guard await until(2, { r.onScreen }) else {
+                r.putAway()
+                return (.failed, "The reminder didn’t appear")
+            }
+            await pause(1)
+            Escape.press()
+            return yes(await until(2) { !r.onScreen }, "Appears and goes away with Esc", "Esc didn’t close it")
+        }
+        await step("Quick Add") {
+            let q = QuickAdd.shared
+            let e = When.read("Call the bank tomorrow 4pm")
+            guard e.title == "Call the bank", e.minute == 960, e.day != nil else { return (.failed, "Didn’t understand a date") }
+            let keys = Prefs.quickAdd && Access.accessibility
+            if keys {
+                for down in [true, false] {
+                    let e = CGEvent(keyboardEventSource: CGEventSource(stateID: .hidSystemState), virtualKey: 45, keyDown: down)
+                    e?.flags = [.maskControl, .maskAlternate]
+                    e?.post(tap: .cghidEventTap)
+                }
+            } else {
+                q.show()
+            }
+            guard await until(2, { q.panel?.isVisible == true }) else {
+                return (.failed, keys ? "⌃⌥N didn’t open it. Another app may use it." : "It didn’t open")
+            }
+            await pause(0.5)
+            Escape.press()
+            return yes(
+                await until(2) { q.panel?.isVisible != true },
+                (keys ? "Opens with ⌃⌥N" : "Opens") + ", closes with Esc, adds to \(q.place.label)", "Esc didn’t close it")
+        }
+        await step("Todoist") {
+            guard Todoist.shared.on else { return (.needs, "Not connected") }
+            return yes(await Todoist.shared.all() != nil, "Answers", Todoist.shared.note ?? "Didn’t answer")
         }
         await step("Motion sensor") {
             if Prefs.knock { return (.works, "On, listening for knocks") }
@@ -217,6 +259,7 @@ final class LiveCheck: ObservableObject {
             let size = WindowMover.value(w, kAXSizeAttribute, .cgSize, CGSize.zero)
             return yes(at == to.origin && size == to.size, "Moved and resized a small window", "The window didn’t move")
         }
+        await step("Shaking a drag") { await self.shake() }
         await step("Volume and brightness keys, snippets") {
             Access.accessibility
                 ? yes(Keys.shared.listening, "Listening for keys", "macOS refused to share the keys") : (.needs, "Needs Accessibility")
@@ -369,9 +412,132 @@ struct TryPage: View {
     }
 }
 
-/// The second copy that only shows a window to move. It closes by itself.
+extension LiveCheck {
+    private struct Seen {
+        let id: Int, pid: pid_t, frame: CGRect
+        static func all() -> [Seen] {
+            let list =
+                CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+            return list.compactMap { w in
+                guard let id = w[kCGWindowNumber as String] as? Int, let pid = w[kCGWindowOwnerPID as String] as? pid_t,
+                    let b = w[kCGWindowBounds as String] as? NSDictionary, let r = CGRect(dictionaryRepresentation: b)
+                else { return nil }
+                return Seen(id: id, pid: pid, frame: r)
+            }
+        }
+    }
+
+    /// Drags some text out of a small window of a second copy, shakes it, and looks at whose box opens.
+    fileprivate func shake() async -> (Tried.State, String) {
+        guard Access.accessibility else { return (.needs, "Needs Accessibility") }
+        let holdall = NSRunningApplication.runningApplications(withBundleIdentifier: Shelf.holdall).first?.processIdentifier
+        let theirs = Shelf.holdallShakes
+        guard Prefs.shake || theirs else { return (.needs, "Switched off in Settings") }
+        guard NSEvent.pressedMouseButtons == 0, !Shelf.shared.visible else { return (.needs, "The mouse was in use. Try again.") }
+        guard let me = Bundle.main.executableURL else { return (.failed, "Couldn’t open a window to drag from") }
+        let p = Process()
+        p.executableURL = me
+        p.arguments = [TryWindow.flag, TryWindow.drag]
+        guard (try? p.run()) != nil else { return (.failed, "Couldn’t open a window to drag from") }
+        defer { p.terminate() }
+        var from: Seen?
+        _ = await until(6) {
+            from = Seen.all().first { $0.pid == p.processIdentifier && $0.frame.width > 200 }
+            return from != nil
+        }
+        guard let f = from?.frame else { return (.failed, "The window couldn’t be found") }
+        await pause(0.4)
+        let y = f.midY
+        // Never press on anything but that window.
+        guard Seen.all().first(where: { $0.frame.contains(CGPoint(x: f.minX + 160, y: y)) })?.pid == p.processIdentifier else {
+            return (.needs, "Something covered the window. Try again.")
+        }
+        let before = Set(Seen.all().map(\.id))
+        let back = CGEvent(source: nil)?.location
+        func mouse(_ t: CGEventType, _ x: CGFloat) {
+            CGEvent(mouseEventSource: nil, mouseType: t, mouseCursorPosition: CGPoint(x: f.minX + x, y: y), mouseButton: .left)?
+                .post(tap: .cghidEventTap)
+        }
+        mouse(.mouseMoved, 160)
+        await pause(0.05)
+        mouse(.leftMouseDown, 160)
+        for i in 1...10 {
+            await pause(0.03)
+            mouse(.leftMouseDragged, 160 + CGFloat(i) * 2)
+        }
+        await pause(0.25)
+        for i in 0..<60 {
+            mouse(.leftMouseDragged, 180 + 50 * sin(CGFloat(i) / 2.5))
+            await pause(0.016)
+        }
+        await pause(0.4)
+        // The notch also gets ready for a drag, so only boxes away from the top count.
+        let opened = Seen.all().filter { !before.contains($0.id) && $0.frame.minY > 60 && $0.frame.width > 120 && $0.frame.height > 100 }
+        let mine = opened.contains { $0.pid == getpid() }
+        let other = opened.contains { $0.pid == holdall }
+        // Then over the notch and back, without letting go there.
+        var notch: Bool?
+        if let i = Islands.shared.all.first(where: { $0.island.hasNotch && $0.panel.alphaValue > 0 }), let top = NSScreen.screens.first {
+            let to = CGPoint(x: i.screen.midX, y: top.frame.maxY - i.screen.maxY + 12)
+            let start = CGPoint(x: f.minX + 180, y: y)
+            func drag(_ part: CGFloat) {
+                let at = CGPoint(x: start.x + (to.x - start.x) * part, y: start.y + (to.y - start.y) * part)
+                CGEvent(mouseEventSource: nil, mouseType: .leftMouseDragged, mouseCursorPosition: at, mouseButton: .left)?
+                    .post(tap: .cghidEventTap)
+            }
+            for n in 1...30 {
+                drag(CGFloat(n) / 30)
+                await pause(0.012)
+            }
+            notch = await until(1.5) {
+                drag(1)
+                return i.island.dropping && i.opened
+            }
+            for n in 1...30 {
+                drag(1 - CGFloat(n) / 30)
+                await pause(0.012)
+            }
+            i.close(animated: true)
+        }
+        // Let go over the test window, away from the boxes, so nothing is dropped into them.
+        mouse(.leftMouseDragged, 20)
+        await pause(0.1)
+        mouse(.leftMouseUp, 20)
+        if let back { CGWarpMouseCursorPosition(back) }
+        await pause(1)
+        if mine && other { return (.failed, "Two apps opened a box on one shake") }
+        if notch == false { return (.failed, "The notch didn’t take the drag. Another app may use it.") }
+        if theirs {
+            return yes(
+                other, "One box, from the other app that opens on a shake\(notch == true ? ". The notch is \(appName)’s" : "")",
+                "No box opened")
+        }
+        return yes(mine, "One box: Files\(notch == true ? ". The notch takes it too" : "")", "Files didn’t open")
+    }
+    private func yes(_ ok: Bool, _ a: String, _ b: String) -> (Tried.State, String) { ok ? (.works, a) : (.failed, b) }
+}
+
+/// Gives a piece of text to drag.
+private final class TryDrag: NSView, NSDraggingSource {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override var mouseDownCanMoveWindow: Bool { false }
+    override func mouseDown(with event: NSEvent) {}
+    private var going = false
+    override func mouseDragged(with e: NSEvent) {
+        guard !going else { return }
+        going = true
+        let i = NSDraggingItem(pasteboardWriter: "Perch is trying a drag" as NSString)
+        let n = NSImage(systemSymbolName: "doc.text", accessibilityDescription: nil)
+        i.setDraggingFrame(NSRect(origin: convert(e.locationInWindow, from: nil), size: NSSize(width: 24, height: 24)), contents: n)
+        beginDraggingSession(with: [i], event: e, source: self)
+    }
+    func draggingSession(_ s: NSDraggingSession, sourceOperationMaskFor c: NSDraggingContext) -> NSDragOperation { .copy }
+}
+
+/// The second copy that only shows a window to move or drag from. It closes by itself.
 enum TryWindow {
     static let flag = "--try-window"
+    static let drag = "drag"
     @MainActor static func run() -> Never {
         let a = NSApplication.shared
         a.setActivationPolicy(.accessory)
@@ -379,6 +545,10 @@ enum TryWindow {
             contentRect: NSRect(x: 200, y: 200, width: 320, height: 200), styleMask: [.titled, .resizable], backing: .buffered, defer: false
         )
         w.title = "\(appName) is trying this window"
+        if CommandLine.arguments.contains(drag) {
+            w.contentView = TryDrag()
+            w.level = .popUpMenu
+        }
         w.orderFrontRegardless()
         DispatchQueue.main.asyncAfter(deadline: .now() + 12) { exit(0) }
         a.run()

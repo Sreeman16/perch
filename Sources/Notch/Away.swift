@@ -16,7 +16,7 @@ final class Away: ObservableObject {
     }
     func apply(_ front: String? = NSWorkspace.shared.frontmostApplication?.bundleIdentifier) {
         let hide = front.map(apps.value.contains) ?? false
-        for i in Islands.shared.all where i.panel.ignoresMouseEvents != hide {
+        for i in Islands.shared.all where i.panel.ignoresMouseEvents != hide && !i.lifted {
             i.panel.ignoresMouseEvents = hide
             i.panel.alphaValue = hide ? 0 : 1
         }

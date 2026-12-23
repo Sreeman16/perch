@@ -4,19 +4,12 @@ import SwiftUI
 
 struct RemindersTab: View {
     @ObservedObject private var r = Hub.shared.reminders
-    @State private var new = ""
     var body: some View {
         if !r.allowed {
             Empty(symbol: "checklist", title: "Your Apple Reminders, one click away", button: "Allow Reminders") { r.ask() }
         } else {
             VStack(spacing: 8) {
-                Field(prompt: "Add a reminder", text: $new) {
-                    let t = new.trimmingCharacters(in: .whitespaces)
-                    if !t.isEmpty {
-                        r.add(t)
-                        new = ""
-                    }
-                }
+                TaskField(place: .reminders)
                 if r.items.isEmpty {
                     Empty(symbol: "checkmark.circle", title: "All done")
                 } else {
@@ -77,14 +70,39 @@ final class Reminders: ObservableObject {
             items.removeAll { $0.id == i.id }
         } catch { NSSound.beep() }
     }
-    func add(_ t: String) {
-        guard let c = store.defaultCalendarForNewReminders() else { return NSSound.beep() }
-        let r = EKReminder(eventStore: store)
-        r.title = t
+    /// The names behind “#”.
+    func hasList(_ n: String) -> Bool { list(n) != nil }
+    private func list(_ n: String) -> EKCalendar? {
+        guard allowed else { return nil }
+        return store.calendars(for: .reminder).first { Routine.plain($0.title) == Routine.plain(n) && $0.allowsContentModifications }
+    }
+    /// The new reminder’s id. One with a time rings here and on the phone.
+    func add(_ e: Entry) -> String? {
+        let own = e.list.flatMap(list)
+        guard allowed, let c = own ?? store.defaultCalendarForNewReminders() else { return nil }
+        let r = Self.make(e, in: store, known: own != nil)
         r.calendar = c
-        do {
-            try store.save(r, commit: true)
-            refresh()
-        } catch { NSSound.beep() }
+        guard (try? store.save(r, commit: true)) != nil else { return nil }
+        refresh()
+        return r.calendarItemIdentifier
+    }
+    static func make(_ e: Entry, in store: EKEventStore, known: Bool) -> EKReminder {
+        let r = EKReminder(eventStore: store)
+        r.title = known || e.list == nil ? e.title : "\(e.title) #\(e.list!)"
+        r.priority = [1: 0, 2: 9, 3: 5, 4: 1][e.urgent] ?? 0
+        if let d = e.date {
+            r.dueDateComponents = Calendar.current.dateComponents(
+                e.minute == nil ? [.year, .month, .day] : [.year, .month, .day, .hour, .minute], from: d)
+            if e.minute != nil { r.addAlarm(EKAlarm(absoluteDate: d)) }
+        }
+        if let a = e.again { r.addRecurrenceRule(a.rule) }
+        return r
+    }
+    func remove(_ id: String) -> Bool {
+        guard let r = store.calendarItem(withIdentifier: id) as? EKReminder, (try? store.remove(r, commit: true)) != nil else {
+            return false
+        }
+        refresh()
+        return true
     }
 }
